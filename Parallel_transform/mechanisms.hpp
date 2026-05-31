@@ -11,7 +11,7 @@
 
 namespace{
 
-    constexpr unsigned long STEAL_N = TASK_STEAL_TOLERANCE/2 + 1;
+    constexpr unsigned long N_STEAL = BATCH_STEAL_TOLERANCE/2 + 1;
     constexpr long AVAILABLE = -1; //Indicates that a thread ID is available for stealing of sending work
 
     constexpr bool WAIT_UNTIL_SIGNALLED = false;
@@ -203,25 +203,28 @@ struct local_thread_manager{
         return M_tasks[M_current_idx++];
     }
 
-    void steal_tasks(std::array<queue_rg, STEAL_N> const & buffer){
+    //Steals N_STEAL tasks from another thread
+    void steal_tasks(std::array<queue_rg, N_STEAL> const & buffer){
 
-        M_current_idx -= STEAL_N;
-        for (unsigned long i = 0; i < STEAL_N; ++i){
+        M_current_idx -= N_STEAL;
+        for (unsigned long i = 0; i < N_STEAL; ++i){
 
             M_tasks[M_current_idx + i] = buffer[i];
         }
 
     }
 
-    void transfer_tasks(std::array<queue_rg, STEAL_N>  & buffer){
+
+    //Sends N_STEAL tasks to a buffer so they are taken on by another thread
+    void transfer_tasks(std::array<queue_rg, N_STEAL>  & buffer){
 
         
-        for (unsigned long i = 0; i < STEAL_N; ++i){
+        for (unsigned long i = 0; i < N_STEAL; ++i){
 
             buffer[i] = M_tasks[M_current_idx + i];
         }
 
-        M_current_idx += STEAL_N;
+        M_current_idx += N_STEAL;
     }
 };
 
@@ -229,7 +232,7 @@ struct local_thread_manager{
 //TODO: escribir el constructor
 struct global_thread_manager{
 
-    std::vector<unsigned long> M_tasks_remaning_by_thread;
+    std::vector<long> M_batches_remaning_by_thread;
     
     alignas(std::hardware_destructive_interference_size) std::atomic<unsigned int> M_counter{0};
 
@@ -239,9 +242,18 @@ struct global_thread_manager{
     alignas(std::hardware_destructive_interference_size) std::atomic_flag M_can_proceed{false};
     alignas(std::hardware_destructive_interference_size) std::atomic_flag M_can_send_next{false};
 
-    alignas(std::hardware_destructive_interference_size) std::array<queue_rg, STEAL_N> M_task_transfer_buffer; 
+    alignas(std::hardware_destructive_interference_size) std::array<queue_rg, N_STEAL> M_task_transfer_buffer; 
     
-    
+    global_thread_manager(long const n_tasks, long const n_threads){
+
+        long const n_batches_per_thread = n_tasks / (n_threads * GRAIN_SIZE);
+        long const remainder = n_tasks % (n_threads * GRAIN_SIZE);
+
+
+        M_batches_remaning_by_thread = std::vector<long>(n_threads, n_batches_per_thread);
+        M_batches_remaning_by_thread[0] += remainder;
+
+    }
 
     //This functions allows the current thread to check if it is eligible to transfer or steal 
     //tasks from anotherone of the threads. In that case, the transfer is performed. 
@@ -262,19 +274,19 @@ struct global_thread_manager{
             //it has been sent into the buffer
             M_can_proceed.clear(std::memory_order_release);
 
-            M_tasks_remaning_by_thread[thread_id] += STEAL_N;
+            M_batches_remaning_by_thread[thread_id] += N_STEAL;
             
             //Notifies another thread that it can steal
             
             M_can_send_next.test_and_set(std::memory_order_acq_rel);
             M_can_send_next.notify_one();
 
-            return STEAL_N;
+            return N_STEAL;
 
         } else if (thread_id == M_next_transfer_sender.load(std::memory_order_acquire)) {
 
             local_manager.transfer_tasks(M_task_transfer_buffer);
-            M_tasks_remaning_by_thread[thread_id] -= STEAL_N;
+            M_batches_remaning_by_thread[thread_id] -= N_STEAL;
 
             //Tells the waiting thread it can resume
             M_can_proceed.test_and_set(std::memory_order_release);
@@ -284,7 +296,7 @@ struct global_thread_manager{
             M_next_transfer_sender.store(AVAILABLE, std::memory_order_release);
 
             
-            return -STEAL_N;
+            return -N_STEAL;
         } 
         return 0;
     }
@@ -304,21 +316,21 @@ struct global_thread_manager{
         M_can_send_next.clear(std::memory_order_release);
         
         sync.lock();
-        long min_id = M_tasks_remaning_by_thread[min_preference_id];
-        long max_id = M_tasks_remaning_by_thread[0];
+        long min_id = M_batches_remaning_by_thread[min_preference_id];
+        long max_id = M_batches_remaning_by_thread[0];
         
         
-        for (long thread_id = 0; thread_id < M_tasks_remaning_by_thread.size(); ++thread_id)
+        for (long thread_id = 0; thread_id < M_batches_remaning_by_thread.size(); ++thread_id)
         {
-            if (M_tasks_remaning_by_thread[thread_id] < M_tasks_remaning_by_thread[min_id]){
+            if (M_batches_remaning_by_thread[thread_id] < M_batches_remaning_by_thread[min_id]){
                 std::swap(min_id, thread_id);
-            } else if (M_tasks_remaning_by_thread[thread_id] > M_tasks_remaning_by_thread[max_id]){
+            } else if (M_batches_remaning_by_thread[thread_id] > M_batches_remaning_by_thread[max_id]){
                 std::swap(max_id, thread_id);
             }
 
             //If two threads have sufficiently imbalanced workloads, the setup for 
             // work stealing is performed
-            if (max_id - min_id > TASK_STEAL_TOLERANCE){
+            if (max_id - min_id > BATCH_STEAL_TOLERANCE){
                 M_next_transfer_sender.store(max_id, std::memory_order_release);
                 M_next_transfer_receiver.store(min_id, std::memory_order_release);
                 break;
@@ -335,7 +347,7 @@ struct global_thread_manager{
     //mechanism so it doesn't interfere with the check_task_steal_availability function 
     void notify_task_done(long const thread_id, synchronization_mechanism & sync){
         sync.lock();
-        M_tasks_remaning_by_thread[thread_id] -= 1;
+        M_batches_remaning_by_thread[thread_id] -= 1;
         sync.unlock();
     }
 };
@@ -359,9 +371,9 @@ void worksteal_thread_function(worksteal_thread_info<I_t, O_t> const thread_info
 
     local_thread_manager local_manager(idx_begin, idx_end);
 
-    long num_tasks_remaining = local_manager.M_tasks.size();
+    long num_batches_remaining = local_manager.M_tasks.size();
 
-    while (num_tasks_remaining > 0) {
+    while (num_batches_remaining > 0) {
 
 
         queue_rg operating_range = local_manager.consume();
@@ -372,13 +384,11 @@ void worksteal_thread_function(worksteal_thread_info<I_t, O_t> const thread_info
         }
 
         global_manager.notify_task_done(thread_id, sync);
-        --num_tasks_remaining;
+        --num_batches_remaining;
 
-
-        //TODO: Para que no se acumulen las requests, asegurarse que se envía el trabajo de inmediato
 
         //If there are no tasks, a steal check is performed
-        if (num_tasks_remaining == 0){
+        if (num_batches_remaining == 0){
 
             global_manager.check_task_steal_availability(sync, thread_id);
 
@@ -386,7 +396,7 @@ void worksteal_thread_function(worksteal_thread_info<I_t, O_t> const thread_info
 
         //If no more work is received, the thread can finish execution. Otherwise,
         // further execution can proceed
-        num_tasks_remaining += global_manager.check_transfer(thread_id, local_manager);
+        num_batches_remaining += global_manager.check_transfer(thread_id, local_manager);
         
         
     }
@@ -398,20 +408,16 @@ void worksteal_thread_function(worksteal_thread_info<I_t, O_t> const thread_info
 //Implements a parallel version of std::transform on a range 
 //by dividing the range on subranges. The tasks are initiall evenly divided but 
 //work stealing is performed if one thread finishes much earlier than another.
-//This tolerance is set by the TASK_STEAL_TOLERANCE value in "helper.hpp"
+//This tolerance is set by the BATCH_STEAL_TOLERANCE value in "helper.hpp"
 template <typename I_t, typename O_t>
 void transform_steal(I_t * input_begin, I_t * input_end, O_t* output_begin, O_t func(I_t)){
 
 
     unsigned const n_threads = get_n_threads();
-
-
-    //TODO: encontrar una forma de repartir (inicialmente) las tareas entre los
-    //hilos
-
-    global_thread_manager global_manager;
-
     long const n_tasks = input_end - input_begin;
+
+    global_thread_manager global_manager(n_tasks, n_threads);
+    
     long const n_tasks_per_thread = n_tasks/n_threads;
     long const remainder = n_tasks % n_threads;
 
