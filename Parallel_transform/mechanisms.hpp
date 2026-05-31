@@ -7,6 +7,15 @@
 #include <atomic>
 #include <numeric>
 
+
+
+namespace{
+
+    constexpr unsigned long STEAL_N = TASK_STEAL_TOLERANCE/2 + 1;
+
+}
+
+
 //Executes a function in a contiguous range. The function takes as arguments values 
 //from the region pointed to by "input_begin" and places the result 
 //in the region pointed to by "output_begin" 
@@ -34,17 +43,25 @@ void transform_static(I_t * input_begin, I_t * input_end, O_t* output_begin, O_t
     long const remainder = n_tasks % n_threads;
 
 
-    std::jthread(execute_from(input_begin, output_begin, 
+    std::vector<std::thread> vec_threads;
+    vec_threads.reserve(n_threads);
+
+    vec_threads.emplace_back(std::thread(execute_from(input_begin, output_begin, 
                               n_tasks_by_thread + remainder,
-                              func));
+                              func)));
 
 
     for (long offset = remainder + n_tasks_by_thread; offset < n_tasks; offset += n_tasks_by_thread){
 
-        std::jthread(execute_from(input_begin + offset, output_begin + offset, n_tasks_by_thread, func));
+        vec_threads.emplace_back(
+            std::thread(execute_from(input_begin + offset, output_begin + offset, 
+                                        n_tasks_by_thread, func)));
 
     }
 
+    for (auto & th : vec_threads){
+        th.join();
+    }
 
 }
 
@@ -115,6 +132,190 @@ void transform_queue(I_t * input_begin, I_t * input_end, O_t* output_begin, O_t 
 
 
     unsigned const n_threads = get_n_threads();
+
+
+    task_queue queue(input_end - input_begin);
+    synchronization_mechanism sync;
+
+    std::vector<std::thread> vec_threads;
+    vec_threads.reserve(n_threads);
+
+
+    for (long i = 0; i < n_threads; ++i){
+
+        vec_threads.emplace_back(std::thread([&](){
+
+            while (queue.queue_not_empty()) {
+
+                
+                queue_rg operating_range = queue.get_range(sync);
+
+                for (long i = operating_range.begin_offset; i < operating_range.end_offset; ++i){
+
+                    output_begin[i] = func(input_begin[i]);
+                }
+            }
+        }));
+
+    }
+
+
+    for (auto & th : vec_threads){
+        th.join();
+    }
+}
+
+//Controls the tasks for a single thread
+struct local_thread_manager{
+
+    std::vector<queue_rg> M_tasks;
+    unsigned long M_current_idx;
+
+    local_thread_manager (long const begin_idx,  long const end_idx) : M_current_idx{0} {
+
+        long const region_size = end_idx - begin_idx;
+
+        M_tasks.resize(region_size/GRAIN_SIZE + region_size % GRAIN_SIZE);
+
+        long first_offset = begin_idx;
+
+        //The tasks at first correspond to a contiguous region of indices
+        for (queue_rg & rg : M_tasks){
+            rg.begin_offset = first_offset;
+            rg.end_offset = first_offset + GRAIN_SIZE;
+
+            first_offset += GRAIN_SIZE;
+        }
+
+        //If the sindex region ize is not a multiple of the grain size, then
+        //the region has a smaller length
+        if (region_size % GRAIN_SIZE != 0){
+            M_tasks[M_tasks.size() - 1].end_offset = M_tasks[M_tasks.size() - 1].begin_offset + region_size % GRAIN_SIZE;
+        }
+
+    }
+
+
+    queue_rg consume(){
+
+        return M_tasks[M_current_idx++];
+    }
+
+    void steal_tasks(std::array<queue_rg, STEAL_N> const & buffer){
+
+        M_current_idx -= STEAL_N;
+        for (unsigned long i = 0; i < STEAL_N; ++i){
+
+            M_tasks[M_current_idx + i] = buffer[i];
+        }
+
+    }
+
+    void transfer_tasks(std::array<queue_rg, STEAL_N>  & buffer){
+
+        
+        for (unsigned long i = 0; i < STEAL_N; ++i){
+
+            buffer[i] = M_tasks[M_current_idx + i];
+        }
+
+        M_current_idx += STEAL_N;
+    }
+};
+
+
+//TODO: escribir el comsmtrutor
+struct global_thread_manager{
+
+    std::vector<unsigned long> M_tasks_remaning_by_thread;
+    
+    alignas(std::hardware_destructive_interference_size) std::atomic<unsigned int> M_counter{0};
+
+    alignas(std::hardware_destructive_interference_size) std::atomic<long> M_next_transfer_receiver{-1};
+    alignas(std::hardware_destructive_interference_size) std::atomic<long> M_next_transfer_sender{-1};
+
+    alignas(std::hardware_destructive_interference_size) std::array<queue_rg, STEAL_N> M_task_transfer_buffer; 
+    
+
+    //This functions allows the current thread to check if it is eligible to transfer or steal 
+    //tasks from anotherone of the threads. In that case, the transfer is performed
+    void check_transfer(long const thread_id, local_thread_manager & local_manager){
+
+        if (thread_id == M_next_transfer_receiver.load(std::memory_order_acquire)){
+
+            local_manager.steal_tasks(M_task_transfer_buffer);
+            M_tasks_remaning_by_thread[thread_id] += STEAL_N;
+            M_next_transfer_receiver.store(-1, std::memory_order_release);
+
+        } else if (thread_id == M_next_transfer_sender.load(std::memory_order_acquire)) {
+
+            local_manager.transfer_tasks(M_task_transfer_buffer);
+            M_tasks_remaning_by_thread[thread_id] -= STEAL_N;
+            M_next_transfer_sender.store(-1, std::memory_order_release);
+
+        } 
+        
+    }
+
+    //This function makes the current thread check if any other is eligible for work stealing
+    //and in that case, the setup for the trasnfer is made
+    void check_task_steal_availability(synchronization_mechanism & sync){
+
+        //If a transfer is currently under way, nothing is done
+        if (M_next_transfer_receiver.load(std::memory_order_acquire) == -1 or
+            M_next_transfer_sender.load(std::memory_order_acquire) == -1){
+                return;
+            }
+        
+        sync.lock();
+        long min_id = M_tasks_remaning_by_thread[0];
+        long max_id = M_tasks_remaning_by_thread[0];
+        
+        
+        for (long thread_id = 1; thread_id < M_tasks_remaning_by_thread.size(); ++thread_id)
+        {
+            if (M_tasks_remaning_by_thread[thread_id] < M_tasks_remaning_by_thread[min_id]){
+                std::swap(min_id, thread_id);
+            } else if (M_tasks_remaning_by_thread[thread_id] > M_tasks_remaning_by_thread[max_id]){
+                std::swap(max_id, thread_id);
+            }
+
+            //If two threads have sufficiently imbalanced workloads, the setup for 
+            // work stealing is performed
+            if (max_id - min_id > TASK_STEAL_TOLERANCE){
+                M_next_transfer_sender.store(max_id, std::memory_order_release);
+                M_next_transfer_receiver.store(min_id, std::memory_order_release);
+                break;
+            }
+
+        }
+
+
+        sync.unlock();
+    }
+
+
+    //Notifies that the thread has completed a task chunk, this must use a synchronization
+    //mechanism so it doesn't interfere with the check_task_steal_availability function 
+    void notify_task_done(long const thread_id, synchronization_mechanism & sync){
+        sync.lock();
+        M_tasks_remaning_by_thread[thread_id] -= 1;
+        sync.unlock();
+    }
+};
+
+
+//Implements a parallel version of std::transform on a range 
+//by dividing the range on subranges. The tasks are initiall evenly divided but 
+//work stealing is performed if one thread gets ahead of the rest by a given margin
+template <typename I_t, typename O_t>
+void transform_steal(I_t * input_begin, I_t * input_end, O_t* output_begin, O_t func(I_t)){
+
+
+    unsigned const n_threads = get_n_threads();
+
+
+    unsigned const steal_check = TASK_STEAL_CHECK * n_threads;
 
 
     task_queue queue(input_end - input_begin);
