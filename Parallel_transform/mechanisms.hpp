@@ -238,28 +238,32 @@ struct global_thread_manager{
     
 
     //This functions allows the current thread to check if it is eligible to transfer or steal 
-    //tasks from anotherone of the threads. In that case, the transfer is performed
-    void check_transfer(long const thread_id, local_thread_manager & local_manager){
+    //tasks from anotherone of the threads. In that case, the transfer is performed. 
+    //The function returns the extra workload that the thread will have after running it
+    long check_transfer(long const thread_id, local_thread_manager & local_manager){
 
         if (thread_id == M_next_transfer_receiver.load(std::memory_order_acquire)){
 
             local_manager.steal_tasks(M_task_transfer_buffer);
             M_tasks_remaning_by_thread[thread_id] += STEAL_N;
             M_next_transfer_receiver.store(-1, std::memory_order_release);
+            return STEAL_N;
 
         } else if (thread_id == M_next_transfer_sender.load(std::memory_order_acquire)) {
 
             local_manager.transfer_tasks(M_task_transfer_buffer);
             M_tasks_remaning_by_thread[thread_id] -= STEAL_N;
             M_next_transfer_sender.store(-1, std::memory_order_release);
-
+            return -STEAL_N;
         } 
-        
+        return 0;
     }
 
     //This function makes the current thread check if any other is eligible for work stealing
-    //and in that case, the setup for the trasnfer is made
-    void check_task_steal_availability(synchronization_mechanism & sync){
+    //and in that case, the setup for the trasnfer is made.
+    //The min_preference_id argument allows a thread to be the first to be considered for
+    // receiving more work. 
+    void check_task_steal_availability(synchronization_mechanism & sync, long min_preference_id){
 
         //If a transfer is currently under way, nothing is done
         if (M_next_transfer_receiver.load(std::memory_order_acquire) == -1 or
@@ -268,11 +272,11 @@ struct global_thread_manager{
             }
         
         sync.lock();
-        long min_id = M_tasks_remaning_by_thread[0];
+        long min_id = M_tasks_remaning_by_thread[min_preference_id];
         long max_id = M_tasks_remaning_by_thread[0];
         
         
-        for (long thread_id = 1; thread_id < M_tasks_remaning_by_thread.size(); ++thread_id)
+        for (long thread_id = 0; thread_id < M_tasks_remaning_by_thread.size(); ++thread_id)
         {
             if (M_tasks_remaning_by_thread[thread_id] < M_tasks_remaning_by_thread[min_id]){
                 std::swap(min_id, thread_id);
@@ -305,9 +309,13 @@ struct global_thread_manager{
 };
 
 
+
+
+
 //Implements a parallel version of std::transform on a range 
 //by dividing the range on subranges. The tasks are initiall evenly divided but 
-//work stealing is performed if one thread gets ahead of the rest by a given margin
+//work stealing is performed if one thread finishes much earlier than another.
+//This tolerance is set by the TASK_STEAL_TOLERANCE value in "helper.hpp"
 template <typename I_t, typename O_t>
 void transform_steal(I_t * input_begin, I_t * input_end, O_t* output_begin, O_t func(I_t)){
 
@@ -315,32 +323,67 @@ void transform_steal(I_t * input_begin, I_t * input_end, O_t* output_begin, O_t 
     unsigned const n_threads = get_n_threads();
 
 
-    unsigned const steal_check = TASK_STEAL_CHECK * n_threads;
 
+
+    global_thread_manager global_manager;
 
     task_queue queue(input_end - input_begin);
     synchronization_mechanism sync;
 
-    std::vector<std::jthread> vec_threads;
+    std::vector<std::thread> vec_threads;
     vec_threads.reserve(n_threads);
 
 
-    for (long i = 0; i < n_threads; ++i){
 
-        vec_threads.emplace_back(std::jthread([&](){
+    auto thread_function = [&](long const thread_id){
 
-            while (queue.queue_not_empty()) {
+        constexpr std::size_t placeholder_begin = 0;
+        constexpr std::size_t placeholder_end = GRAIN_SIZE*10;
 
-                
-                queue_rg operating_range = queue.get_range(sync);
+        local_thread_manager local_manager(placeholder_begin, placeholder_end);
 
-                for (long i = operating_range.begin_offset; i < operating_range.end_offset; ++i){
+        long num_tasks_remaining = local_manager.M_tasks.size();
 
-                    output_begin[i] = func(input_begin[i]);
-                }
+        while (num_tasks_remaining > 0) {
+
+
+            queue_rg operating_range = local_manager.consume();
+
+            for (long i = operating_range.begin_offset; i < operating_range.end_offset; ++i){
+
+                output_begin[i] = func(input_begin[i]);
             }
-        }));
+            global_manager.notify_task_done(thread_id, synchronization_mechanism);
+            --num_tasks_remaining;
 
+
+            //If there are no tasks, a steal check is immediately performed
+            if (num_tasks_remaining == 0){
+
+                global_manager.check_task_steal_availability(sync, thread_id);
+
+                //If no more work is received, the thread can finish execution. Otherwise,
+                // further execution can proceed
+                if (thread_id == global_manager.M_next_transfer_receiver.load(std::memory_order_acquire)){
+                    num_tasks_remaining += STEAL_N;
+                } 
+            }
+
+            global_manager.check_transfer(thread_id, local_manager);
+            
+            
+        }
+    };
+
+    
+    for (long tid = 0; tid < n_threads; ++tid){
+
+        vec_threads.emplace_back(std::thread(thread_function(tid)));
+
+    }
+
+    for (std::thread & th : vec_threads){
+        th.join();
     }
 
 }
