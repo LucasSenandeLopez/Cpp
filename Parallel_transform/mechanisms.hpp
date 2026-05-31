@@ -13,6 +13,8 @@ namespace{
 
     constexpr unsigned long STEAL_N = TASK_STEAL_TOLERANCE/2 + 1;
     constexpr long AVAILABLE = -1; //Indicates that a thread ID is available for stealing of sending work
+
+    constexpr bool WAIT_UNTIL_SIGNALLED = false;
 }
 
 
@@ -234,7 +236,11 @@ struct global_thread_manager{
     alignas(std::hardware_destructive_interference_size) std::atomic<long> M_next_transfer_receiver{AVAILABLE};
     alignas(std::hardware_destructive_interference_size) std::atomic<long> M_next_transfer_sender{AVAILABLE};
 
+    alignas(std::hardware_destructive_interference_size) std::atomic_flag M_can_proceed{false};
+    alignas(std::hardware_destructive_interference_size) std::atomic_flag M_can_send_next{false};
+
     alignas(std::hardware_destructive_interference_size) std::array<queue_rg, STEAL_N> M_task_transfer_buffer; 
+    
     
 
     //This functions allows the current thread to check if it is eligible to transfer or steal 
@@ -244,16 +250,40 @@ struct global_thread_manager{
 
         if (thread_id == M_next_transfer_receiver.load(std::memory_order_acquire)){
 
+            //The thread will wait until its request for more work is fulfilled
+            M_can_proceed.wait(WAIT_UNTIL_SIGNALLED, std::memory_order_acquire);
+
             local_manager.steal_tasks(M_task_transfer_buffer);
-            M_tasks_remaning_by_thread[thread_id] += STEAL_N;
+
+            //Indicates that another steal can be performed
             M_next_transfer_receiver.store(AVAILABLE, std::memory_order_release);
+            
+            //This makes sure that the next batch of data is stolen only when
+            //it has been sent into the buffer
+            M_can_proceed.clear(std::memory_order_release);
+
+            M_tasks_remaning_by_thread[thread_id] += STEAL_N;
+            
+            //Notifies another thread that it can steal
+            
+            M_can_send_next.test_and_set(std::memory_order_acq_rel);
+            M_can_send_next.notify_one();
+
             return STEAL_N;
 
         } else if (thread_id == M_next_transfer_sender.load(std::memory_order_acquire)) {
 
             local_manager.transfer_tasks(M_task_transfer_buffer);
             M_tasks_remaning_by_thread[thread_id] -= STEAL_N;
+
+            //Tells the waiting thread it can resume
+            M_can_proceed.test_and_set(std::memory_order_release);
+            M_can_proceed.notify_one();
+
+            //Indicates that another transfer can be performed
             M_next_transfer_sender.store(AVAILABLE, std::memory_order_release);
+
+            
             return -STEAL_N;
         } 
         return 0;
@@ -265,11 +295,13 @@ struct global_thread_manager{
     // receiving more work. 
     void check_task_steal_availability(synchronization_mechanism & sync, long min_preference_id){
 
-        //If a transfer is currently under way, nothing is done
-        if (M_next_transfer_receiver.load(std::memory_order_acquire) != AVAILABLE or
-            M_next_transfer_sender.load(std::memory_order_acquire) != AVAILABLE){
-                return;
-            }
+        
+        //If a transfer is currently under way, we wait until it is completed
+        M_can_send_next.wait(WAIT_UNTIL_SIGNALLED, std::memory_order_acquire);
+
+        //Because only one notification is sent at a time, only one requesting thread
+        //will
+        M_can_send_next.clear(std::memory_order_release);
         
         sync.lock();
         long min_id = M_tasks_remaning_by_thread[min_preference_id];
@@ -343,19 +375,18 @@ void worksteal_thread_function(worksteal_thread_info<I_t, O_t> const thread_info
         --num_tasks_remaining;
 
 
-        //If there are no tasks, a steal check is immediately performed
+        //TODO: Para que no se acumulen las requests, asegurarse que se envía el trabajo de inmediato
+
+        //If there are no tasks, a steal check is performed
         if (num_tasks_remaining == 0){
 
             global_manager.check_task_steal_availability(sync, thread_id);
 
-            //If no more work is received, the thread can finish execution. Otherwise,
-            // further execution can proceed
-            if (thread_id == global_manager.M_next_transfer_receiver.load(std::memory_order_acquire)){
-                num_tasks_remaining += STEAL_N;
-            } 
         }
 
-        global_manager.check_transfer(thread_id, local_manager);
+        //If no more work is received, the thread can finish execution. Otherwise,
+        // further execution can proceed
+        num_tasks_remaining += global_manager.check_transfer(thread_id, local_manager);
         
         
     }
