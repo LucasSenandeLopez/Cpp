@@ -84,11 +84,13 @@ void all_eq(std::vector<T> const & V1, std::vector<T> const & V2){
  
 int main() {
     //500 000 000
-    constexpr long num_samp = 100'000'000;
+    constexpr long num_samp = 1'000'000;
 
     std::vector<stack_string> sample_vec = get_sample(num_samp);
     std::vector<long> n_letters(num_samp);
+    std::vector<long> n_letters2(num_samp);
 
+    transform_static<stack_string, long>(sample_vec, n_letters2, number_of_letters); //0s 655ms
 
     long *output_begin = &n_letters[0];
 
@@ -99,7 +101,7 @@ int main() {
     auto end = clock::now();
     auto start = clock::now();
 
-    //transform_static<stack_string, long>(sample_vec, n_letters, number_of_letters); //0s 655ms
+    
     //transform_queue<stack_string, long>(sample_vec, n_letters, number_of_letters); //0s 651ms
     transform_steal<stack_string, long>(sample_vec, n_letters, number_of_letters); // 0s 649ms
 
@@ -113,6 +115,8 @@ int main() {
 
     std::cout << "Seconds: " << sec << "\n";
     std::cout << "Milliseconds: " << ms % 1000 << "\n";
+
+    all_eq<long>(n_letters, n_letters2);
     
 }
 
