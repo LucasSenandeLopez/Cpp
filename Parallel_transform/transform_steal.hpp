@@ -13,7 +13,7 @@
 #include <iostream>
 namespace{
 
-    constexpr unsigned long N_STEAL = BATCH_STEAL_TOLERANCE/2 + 1;
+    //constexpr unsigned long N_STEAL = BATCH_STEAL_TOLERANCE/2 + 1;
     constexpr long AVAILABLE = -1; //Indicates that a thread ID is available for stealing of sending work
     constexpr long UNAVAILABLE = -2; //Indicates that a thread ID is available for stealing of sending work
 
@@ -28,6 +28,7 @@ struct local_thread_manager{
 
     std::vector<queue_rg> M_tasks;
     unsigned long M_current_idx;
+    unsigned long M_num_batches_remaining;
 
     local_thread_manager (long const begin_idx,  long const end_idx) : M_current_idx{0} {
 
@@ -61,10 +62,10 @@ struct local_thread_manager{
     }
 
     //Steals N_STEAL tasks from another thread
-    void steal_tasks(std::array<queue_rg, N_STEAL> const & buffer){
+    void steal_tasks(std::vector<queue_rg> const & buffer){
 
-        M_current_idx -= N_STEAL;
-        for (unsigned long i = 0; i < N_STEAL; ++i){
+        M_current_idx -= buffer.size();
+        for (unsigned long i = 0; i < buffer.size(); ++i){
 
             M_tasks[M_current_idx + i] = buffer[i];
         }
@@ -73,15 +74,16 @@ struct local_thread_manager{
 
 
     //Sends N_STEAL tasks to a buffer so they are taken on by another thread
-    void transfer_tasks(std::array<queue_rg, N_STEAL>  & buffer){
+    void transfer_tasks(std::vector<queue_rg>  & buffer){
 
+        buffer.resize(M_num_batches_remaining/2 + 1);
         
-        for (unsigned long i = 0; i < N_STEAL; ++i){
+        for (unsigned long i = 0; i < buffer.size(); ++i){
 
             buffer[i] = M_tasks[M_current_idx + i];
         }
 
-        M_current_idx += N_STEAL;
+        M_current_idx += buffer.size();
     }
 };
 
@@ -98,7 +100,7 @@ struct global_thread_manager{
 
     alignas(FALSE_SHARING_OFFSET) std::atomic_flag M_can_proceed{false};
 
-    alignas(FALSE_SHARING_OFFSET) std::array<queue_rg, N_STEAL> M_task_transfer_buffer; 
+    alignas(FALSE_SHARING_OFFSET) std::vector<queue_rg> M_task_transfer_buffer; 
 
     alignas(FALSE_SHARING_OFFSET) std::mutex M_mutex; 
 
@@ -111,6 +113,8 @@ struct global_thread_manager{
 
         M_batches_remaning_by_thread = std::vector<long>(n_threads, n_batches_per_thread);
         M_batches_remaning_by_thread[0] += remainder;
+
+        M_task_transfer_buffer.reserve(n_batches_per_thread/2 + 1);
 
     }
 
@@ -130,20 +134,20 @@ struct global_thread_manager{
             //Indicates that another steal can be performed
             M_next_transfer_receiver.store(AVAILABLE, std::memory_order_release);
             
-            M_batches_remaning_by_thread[thread_id] += N_STEAL;
+            M_batches_remaning_by_thread[thread_id] += M_task_transfer_buffer.size();
             
             //This makes sure that the next batch of data is stolen only when
             //it has been sent into the buffer
             M_can_proceed.clear(std::memory_order_release);
             //M_semaphore.release();
 
-            return N_STEAL;
+            return M_task_transfer_buffer.size();
 
         } else if (thread_id == M_next_transfer_sender.load(std::memory_order_acquire)) {
 
             local_manager.transfer_tasks(M_task_transfer_buffer);
 
-            M_batches_remaning_by_thread[thread_id] -= N_STEAL;
+            M_batches_remaning_by_thread[thread_id] -= M_task_transfer_buffer.size();
 
             //Tells the waiting thread it can resume
             M_can_proceed.test_and_set(std::memory_order_release);
@@ -153,7 +157,7 @@ struct global_thread_manager{
             M_next_transfer_sender.store(AVAILABLE, std::memory_order_release);
 
             
-            return -N_STEAL;
+            return -M_task_transfer_buffer.size();
         } 
         return 0;
     }
@@ -237,12 +241,9 @@ void worksteal_thread_function(worksteal_thread_info<I_t, O_t> const thread_info
     global_thread_manager & global_manager = *global_manager_ptr; 
     synchronization_mechanism & sync = *sync_ptr; 
 
-
-    
-
-    long num_batches_remaining = local_manager.M_tasks.size();
+    local_manager.M_num_batches_remaining = local_manager.M_tasks.size();
         
-    while (num_batches_remaining > 0) {
+    while (local_manager.M_num_batches_remaining > 0) {
 
         queue_rg operating_range = local_manager.consume();
 
@@ -253,11 +254,11 @@ void worksteal_thread_function(worksteal_thread_info<I_t, O_t> const thread_info
         
         global_manager.notify_task_done(thread_info.thread_id, sync);
         
-        --num_batches_remaining;
+        --local_manager.M_num_batches_remaining;
 
 
         //If there are no tasks, a steal check is performed
-        if (num_batches_remaining == 0){
+        if (local_manager.M_num_batches_remaining == 0){
 
             global_manager.check_task_steal_availability(sync, thread_info.thread_id);
 
@@ -266,7 +267,7 @@ void worksteal_thread_function(worksteal_thread_info<I_t, O_t> const thread_info
         
         //If no more work is received, the thread can finish execution. Otherwise,
         // further execution can proceed
-        num_batches_remaining += global_manager.check_transfer(thread_info.thread_id, local_manager);
+        local_manager.M_num_batches_remaining += global_manager.check_transfer(thread_info.thread_id, local_manager);
         
         
     }
