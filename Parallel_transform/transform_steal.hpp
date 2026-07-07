@@ -102,6 +102,7 @@ struct global_thread_manager{
 
     alignas(FALSE_SHARING_OFFSET) std::vector<queue_rg> M_task_transfer_buffer; 
 
+
     alignas(FALSE_SHARING_OFFSET) std::mutex M_mutex; 
 
 
@@ -168,17 +169,18 @@ struct global_thread_manager{
     // receiving more work. 
     void check_task_steal_availability(synchronization_mechanism & sync, long min_preference_id){
 
-        long min_id = min_preference_id;
-        long max_id = 0;
+        
     
-
-        if (M_next_transfer_sender.load(std::memory_order_acquire) == AVAILABLE and
-            M_next_transfer_receiver.load(std::memory_order_acquire) == AVAILABLE){
+        
+        if (M_next_transfer_receiver.load(std::memory_order_acquire) == AVAILABLE){
 
             return;
                 
         }
            
+        long min_id = min_preference_id;
+        long max_id = 0;
+
         sync.lock();
         
 

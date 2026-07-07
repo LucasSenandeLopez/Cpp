@@ -7,8 +7,10 @@
 #include <chrono>
 #include <algorithm>
 #include <concepts>
-//#include <execution>
-//#include "transform_static.hpp"
+#include <span>
+#include <print>
+
+
 
 struct stack_string
 {
@@ -64,10 +66,6 @@ long number_of_letters(stack_string const & str){
     return res;
 }
 
-#include <chrono>
-#include <iostream>
-#include <span>
-#include <print>
 
 template <std::integral T>
 void all_eq(std::vector<T> const & V1, std::vector<T> const & V2){
@@ -83,13 +81,11 @@ void all_eq(std::vector<T> const & V1, std::vector<T> const & V2){
 }
  
 int main() {
-    //500 000 000
-    constexpr long num_samp = 500'000'000;
+
+    constexpr long num_samp = 50'000'000;
 
     std::vector<stack_string> sample_vec = get_sample(num_samp);
     std::vector<long> n_letters(num_samp);
-
-
     
     long *output_begin = &n_letters[0];
 
@@ -100,24 +96,16 @@ int main() {
     auto end = clock::now();
     auto start = clock::now();
 
-    //transform_static<stack_string, long>(sample_vec, n_letters, number_of_letters); //0s 741ms
-
-    transform_queue<stack_string, long>(sample_vec, n_letters, number_of_letters); //0s 665ms
-    //transform_steal<stack_string, long>(sample_vec, n_letters, number_of_letters); // 0s 691ms
+    transform_steal<stack_string, long>(sample_vec, n_letters, number_of_letters); // 0s 691ms
 
     end = clock::now();
 
-    // milliseconds
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
-
-    // seconds (double precision)
     auto sec = std::chrono::duration_cast<std::chrono::seconds>(end - start).count();
 
     std::cout << "Seconds: " << sec << "\n";
     std::cout << "Milliseconds: " << ms % 1000 << "\n";
 
-  
-    
 }
 
 
