@@ -5,7 +5,34 @@
 #include <print>
 
 
+/// @brief Determines whether a character is an uppercase character in the english alphabet
+/// @param ch 
+/// @return "true" is the character is an uppercase english alphabet letter. "false" otherwise
+bool is_upper(char ch){
+    return (ch >= 'A' and ch <= 'Z');
+}
+
+
+/// @brief Makes all the letters the the word lowercase 
+/// @param word: The word to turn into lowercase. Assumes all the characters are in the english alphabet
+void word_to_lower(std::string & word){
+
+    for (char & ch : word){
+        //for ASCII characters, the code for lowercase letters are their uppercase analog plus 32            
+        if (is_upper(ch)){
+            ch += 32;
+        }
+    }
+}
+
 namespace{
+    /// @brief Determines whether a character is a lowercase character in the english alphabet
+    /// @param ch 
+    /// @return "true" is the character is a lowercase english alphabet letter. "false" otherwise
+    bool is_lower(char ch){
+        return (ch >= 'a' and ch <= 'z');
+    }
+
 
     /// @brief Determines whether the word is of valid length
     /// @param word: The word for which the validity of its length will be assessed
@@ -19,7 +46,7 @@ namespace{
     /// @param ch : The character
     /// @return true if it is part of the english lphabet and false otherwise
     inline bool is_ch_alphabetical(char ch){
-        return (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z');
+        return is_upper(ch) or is_lower(ch);
     }
 
     /// @brief Determines whether the word is formed by characters in the english alphabet
@@ -34,23 +61,6 @@ namespace{
         }
         return true;
     }
-
-
-
-
-    /// @brief Makes all the letters the the word lowercase 
-    /// @param word: The word to turn into lowercase. Assumes all the characters are in the english alphabet
-    void word_to_lower(std::string & word){
-
-        for (int i = 0; i < N_CHARS_IN_WORD; ++i){
-            if (word[i] >= 'A' and word[i] <= 'Z'){
-                //for ASCII characters, the code for lowercase letters are their uppercase analog plus 32
-                word[i] += 32; 
-            }
-        }
-
-    }
-
 
     /// @brief Checks whether a sequence of lowercase english alphabet characters is a word on the list 
     /// @param word: The sequence of characters 
@@ -86,34 +96,35 @@ namespace{
 /// a different one is asked
 /// @param word 
 void read_word(std::string & word){
-    do
-    {
-        std::println("Insert a new word:");
-        std::getline(std::cin, word);
+    new_word:
+    
+    std::println("Enter a {} character word:\n", N_CHARS_IN_WORD);
+    std::getline(std::cin, word);
 
-        if (not word_has_valid_length(word)){
-            std::println("Word does not have valid length.");
-            continue;
-        }
+    if (not word_has_valid_length(word)){
+        std::println("Word does not have valid length.");
+        goto new_word;
+    }
 
-        if (not is_word_alphabetical(word)){
-            std::println("The word can only contain characters in the english alphabet.");
-            continue;
-        }
+    if (not is_word_alphabetical(word)){
+        std::println("The word can only contain characters in the english alphabet.");
+        goto new_word;
+    }
 
-        word_to_lower(word);
+    word_to_lower(word);
 
-        if (not is_word_in_list(word)){
-            std::println("The word you entered is not in the list of words.");
-            continue;
-        }
+    if (not is_word_in_list(word)){
+        std::println("The word you entered is not in the list of words.");
+        goto new_word;
+    }
 
-    } while (false);
+  
 }
 
 /// @brief If ch is a lowercase character, it turns it into uppercase. Otherwise it does nothing
 /// @param ch 
 /// @return The character
 char ch_to_upper(char ch){
-    return (ch >= 'a' and ch <= 'z') ? ch - 32 : ch;
+    return is_lower(ch) ? ch - 32 : ch;
 }
+

@@ -29,10 +29,12 @@ class Wordle{
     void F_check_inexact_coincidences();
     void F_restart();
     void F_read_guess();
-    bool F_characters_left_to_guess_in_answer();
+    bool F_is_incorrect_guess();
     void F_print_guesses(int up_to_round_n);
     void F_print_remaining_letters();
+    void F_discard_nonshowing_letters(int up_to_round_n);
     void F_discard_letter(char letter);
+
 
 public:
 

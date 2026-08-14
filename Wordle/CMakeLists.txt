@@ -5,9 +5,10 @@ add_executable(Wordle)
 
 target_sources(Wordle
     PRIVATE
-        main.cpp
+        constants.cpp
         word_processing.cpp
         wordle_game.cpp
+        main.cpp
 )
 
 target_compile_options(Wordle PRIVATE -fconstexpr-ops-limit=2000000000)
