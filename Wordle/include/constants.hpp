@@ -17,6 +17,7 @@ constexpr std::array<int, N_CHARS_IN_WORD> INDICES{0,1,2,3,4};
 
 constexpr int INVALID_IDX = -1;
 constexpr char ALREADY_GUESSED = '*';
+constexpr char ALREADY_USED = '-';
 
 
 

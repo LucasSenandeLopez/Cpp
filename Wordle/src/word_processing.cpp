@@ -127,4 +127,10 @@ void read_word(std::string & word){
 char ch_to_upper(char ch){
     return is_lower(ch) ? ch - 32 : ch;
 }
+/// @brief If ch is an uppercase character, it turns it into lowercase. Otherwise it does nothing
+/// @param ch 
+/// @return The character
+char ch_to_lower(char ch){
+    return is_upper(ch) ? ch + 32 : ch;
+}
 
