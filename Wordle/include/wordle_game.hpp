@@ -1,3 +1,6 @@
+//This file contains the class definition of the data structure that will contain the wordle game.
+//A class is chosen because of the large number of interdependent components
+
 #pragma once
 #include <array>
 #include <string>

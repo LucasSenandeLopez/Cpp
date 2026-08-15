@@ -1,0 +1,16 @@
+This directory contains the game of Wordle; you have 6 attempts to guess a random 5-letter word 
+
+After each guess you make, the previous guesses will be printed to the console.
+
+If a letter is in side vertical bars (||A||) then you guessed the exact position of that letter in the word.
+
+If a letter is inside stars (\*B\*) then the letter is IN the word but not in that position.
+
+If a letter is only surrounded by whitespace, it is not in the word. It will also be in lowercase.
+
+If you enter the same letter twice (or more) but it is only once in the word, it will show once in uppercase and once in lowercase
+
+consider the word "LEVER" and suppose you enter "LADLE" as a guess. The following will be printed to the console: 
+
+ ||L||   a    d    l  \*E\*
+

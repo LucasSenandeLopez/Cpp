@@ -1,3 +1,5 @@
+//This file contains functions that provide the list of words to be used in the game
+
 #pragma once
 #include <array>
 #include <string_view>

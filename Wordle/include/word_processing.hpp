@@ -1,3 +1,5 @@
+//This file contains the declaration of all the text-processing functions that are used in other parts
+//of the project
 #pragma once
 
 #include <string>
